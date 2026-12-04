@@ -2254,11 +2254,17 @@ static void __init spectre_v2_update_mitigation(void)
 static void __bpf_arch_ibpb(void *unused)
 {
 	write_ibpb();
+	this_cpu_write(bpf_prog_ran, false);
+}
+
+static bool bpf_ibpb_needed(int cpu, void *unused)
+{
+	return per_cpu(bpf_prog_ran, cpu);
 }
 
 void bpf_arch_ibpb(void)
 {
-	on_each_cpu(__bpf_arch_ibpb, NULL, 1);
+	on_each_cpu_cond(bpf_ibpb_needed, __bpf_arch_ibpb, NULL, 1);
 }
 
 static bool __init cpu_wants_ibpb_bpf(void)
