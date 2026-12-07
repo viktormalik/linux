@@ -13,6 +13,7 @@
 #include <linux/bpf_unwind.h>
 #include <linux/bpf_verifier.h>
 #include <linux/memory.h>
+#include <linux/sched/isolation.h>
 #include <linux/sort.h>
 #include <linux/extable.h>
 #include <asm/extable.h>
@@ -4399,10 +4400,18 @@ emit_jmp:
 			seen_exit = true;
 			/* Update cleanup_addr */
 			ctx->cleanup_addr = proglen + (prog - temp);
-			if (bpf_prog_was_classic(bpf_prog) &&
-			    !ns_capable_noaudit(&init_user_ns, CAP_SYS_ADMIN)) {
-				if (emit_spectre_bhb_barrier(&prog, ip, bpf_prog))
-					return -EINVAL;
+			if (bpf_prog_was_classic(bpf_prog)) {
+				if (!ns_capable_noaudit(&init_user_ns, CAP_SYS_ADMIN)) {
+					if (emit_spectre_bhb_barrier(&prog, ip, bpf_prog))
+						return -EINVAL;
+				}
+				if (static_branch_unlikely(&bpf_pred_flush_enabled) &&
+				    housekeeping_enabled(HK_TYPE_KERNEL_NOISE)) {
+					/* mov byte ptr gs:[x86_cbpf_ran], 1 */
+					EMIT4_off32(0x65, 0xC6, 0x04, 0x25,
+						    (u32)(unsigned long)&x86_cbpf_ran);
+					EMIT1(1);
+				}
 			}
 			if (r11_off && !bpf_prog->aux->may_goto_in_reg)
 				emit_ldx(&prog, BPF_DW, X86_REG_R11, BPF_REG_FP, r11_off);

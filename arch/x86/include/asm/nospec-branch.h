@@ -444,6 +444,7 @@ extern void write_ibpb(void);
 
 #ifdef CONFIG_BPF_JIT
 extern void bpf_arch_ibpb(void);
+DECLARE_PER_CPU(bool, x86_cbpf_ran);
 #endif
 
 #ifdef CONFIG_X86_64
