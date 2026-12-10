@@ -20,6 +20,7 @@
 #include <uapi/linux/btf.h>
 #include <linux/ctype.h>
 #include <linux/filter.h>
+#include <linux/sched/isolation.h>
 #include <linux/sched/signal.h>
 #include <linux/skbuff.h>
 #include <linux/static_call.h>
@@ -1185,6 +1186,7 @@ int bpf_jit_add_poke_descriptor(struct bpf_prog *prog,
 struct bpf_prog_pack {
 	struct list_head list;
 	void *ptr;
+	bool classic;
 	/* Chunks that were in use since the last predictor flush */
 	unsigned long *dirty_map;
 	unsigned long bitmap[];
@@ -1268,6 +1270,19 @@ out:
 	return NULL;
 }
 
+/*
+ * With nohz_full CPUs present, the predictor flush covers all housekeeping
+ * CPUs but skips nohz_full CPUs that did not run cBPF. eBPF execution is not
+ * tracked, so eBPF-trained predictions on such a CPU survive the flush. Keep
+ * cBPF and eBPF in separate packs so cBPF never reuses memory freed by eBPF.
+ */
+static bool bpf_prog_pack_need_separate(struct bpf_prog_pack *pack, bool was_classic)
+{
+	return static_branch_unlikely(&bpf_pred_flush_enabled) &&
+	       housekeeping_enabled(HK_TYPE_KERNEL_NOISE) &&
+	       pack->classic != was_classic;
+}
+
 void *bpf_prog_pack_alloc(u32 size, bpf_jit_fill_hole_t bpf_fill_ill_insns, bool was_classic)
 {
 	bool need_clean;
@@ -1312,6 +1327,8 @@ void *bpf_prog_pack_alloc(u32 size, bpf_jit_fill_hole_t bpf_fill_ill_insns, bool
 	if (need_clean) {
 		/* Prefer a clean area over a flush */
 		list_for_each_entry(pack, &pack_list, list) {
+			if (bpf_prog_pack_need_separate(pack, was_classic))
+				continue;
 			pos = bitmap_find_next_zero_area(pack->dirty_map, BPF_PROG_CHUNK_COUNT, 0,
 							 nbits, 0);
 			if (pos < BPF_PROG_CHUNK_COUNT)
@@ -1320,6 +1337,8 @@ void *bpf_prog_pack_alloc(u32 size, bpf_jit_fill_hole_t bpf_fill_ill_insns, bool
 	}
 
 	list_for_each_entry(pack, &pack_list, list) {
+		if (bpf_prog_pack_need_separate(pack, was_classic))
+			continue;
 		pos = bitmap_find_next_zero_area(pack->bitmap, BPF_PROG_CHUNK_COUNT, 0, nbits, 0);
 		if (pos < BPF_PROG_CHUNK_COUNT)
 			goto found_free_area;
@@ -1329,6 +1348,7 @@ void *bpf_prog_pack_alloc(u32 size, bpf_jit_fill_hole_t bpf_fill_ill_insns, bool
 	if (!pack)
 		goto out;
 
+	pack->classic = was_classic;
 	pos = 0;
 
 found_free_area:
